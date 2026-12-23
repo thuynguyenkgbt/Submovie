@@ -49,10 +49,10 @@ jobs:
                   applicationId = "com.livesub.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "3.0"
+                  versionCode = 4
+                  versionName = "4.0"
                   ndk {
-                      abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+                      abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
                   }
               }
               compileOptions {
@@ -73,8 +73,9 @@ jobs:
           dependencies {
               implementation("androidx.core:core-ktx:1.13.1")
               implementation("androidx.appcompat:appcompat:1.6.1")
-              implementation("com.google.mlkit:text-recognition:16.0.1")
-              implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+              // Dùng bản standalone, không phụ thuộc Google Play Services
+              implementation("com.google.mlkit:text-recognition:16.0.0")
+              implementation("com.google.mlkit:text-recognition-chinese:16.0.0")
           }
           EOF
           cat > gradle.properties <<'EOF'
@@ -325,7 +326,6 @@ jobs:
                       return
                   }
 
-                  // Bước 1: Khởi động service trước để vào foreground (bắt buộc trên Android 14+)
                   val startIntent = Intent(this, OverlayService::class.java).apply {
                       action = "ACTION_INIT"
                       putExtra("src", srcLang)
@@ -334,7 +334,6 @@ jobs:
                   }
                   ContextCompat.startForegroundService(this, startIntent)
 
-                  // Bước 2: Đợi service vào foreground rồi mới xin quyền MediaProjection
                   startBtn.postDelayed({
                       val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                       @Suppress("DEPRECATION")
@@ -469,6 +468,7 @@ jobs:
           import android.app.*
           import android.content.Context
           import android.content.Intent
+          import android.content.pm.ServiceInfo
           import android.graphics.Bitmap
           import android.graphics.Color
           import android.graphics.PixelFormat
@@ -509,7 +509,6 @@ jobs:
               private var imageReader: ImageReader? = null
               private var lastText = ""
               private var busy = false
-              private var foregroundReady = false
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -525,7 +524,6 @@ jobs:
                   dstLang = intent?.getStringExtra("dst") ?: dstLang
                   offline = intent?.getBooleanExtra("offline", true) ?: offline
 
-                  // Luôn gọi startForeground ngay khi service được khởi động để vào foreground trước
                   val stopIntent = Intent(this, StopServiceReceiver::class.java)
                   val pi = PendingIntent.getBroadcast(this, 0, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                   val notif = NotificationCompat.Builder(this, CH_ID)
@@ -535,11 +533,15 @@ jobs:
                       .setOngoing(true)
                       .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", pi)
                       .build()
-                  startForeground(NOTIF_ID, notif)
-                  foregroundReady = true
+
+                  // QUAN TRỌNG: truyền đúng foregroundServiceType trên API 29+
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(NOTIF_ID, notif)
+                  }
 
                   if (action == "ACTION_INIT") {
-                      // Chỉ vào foreground, chưa làm gì thêm
                       return START_STICKY
                   }
 
@@ -548,7 +550,7 @@ jobs:
                   if (action == "ACTION_START") {
                       val code = intent?.getIntExtra("resultCode", 0) ?: 0
                       val data: Intent? = intent?.getParcelableExtra("data")
-                      if (data != null && code != 0 && foregroundReady) {
+                      if (data != null && code != 0) {
                           startProjection(code, data)
                       }
                   }
