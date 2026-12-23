@@ -17,7 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
-      - name: Tao du an Live Sub OCR (Fixed v7.7)
+      - name: Tao du an Live Sub OCR (Fixed v7.8)
         run: |
           mkdir -p src/main/java/com/livesub src/main/res/values
           cat > settings.gradle.kts <<'EOF'
@@ -49,8 +49,8 @@ jobs:
                   applicationId = "com.livesub.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 14
-                  versionName = "7.7"
+                  versionCode = 15
+                  versionName = "7.8"
                   ndk {
                       abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                   }
@@ -405,7 +405,8 @@ jobs:
                   "weapons officer, prepare to fire." to "Sĩ quan vũ khí, chuẩn bị khai hỏa.",
                   "they're attacking us, and we represent the united states." to "Chúng đang tấn công chúng ta, và chúng ta đại diện cho Hoa Kỳ.",
                   "this could mean war." to "Điều này có thể có nghĩa là chiến tranh.",
-                  "goddamn it, commander." to "Chết tiệt, Chỉ huy."
+                  "goddamn it, commander." to "Chết tiệt, Chỉ huy.",
+                  "keep going, jones." to "Tiếp tục đi, Jones."
               )
 
               fun mapLangToApi(lang: String): String = when (lang) {
@@ -658,7 +659,6 @@ jobs:
               private fun processImage(img: Image, w: Int, h: Int) {
                   if (busy) return
                   val now = System.currentTimeMillis()
-                  // Bỏ qua 2 giây đầu để tránh chụp giao diện app khi vừa bấm bắt đầu
                   if (now - startTime < 2000) return
                   if (now - lastProcessTime < 1000) return
                   lastProcessTime = now
@@ -669,9 +669,9 @@ jobs:
                       val rowStride = plane.rowStride
                       val pixelStride = plane.pixelStride
 
-                      // Vùng cắt bao trọn phụ đề, loại bỏ thanh dưới của app
-                      val cropTop = (h * 0.87).toInt()
-                      val cropBottom = (h * 0.935).toInt()
+                      // Vùng cắt rộng 0.75–0.98 bao trọn mọi loại phụ đề kể cả sát đáy
+                      val cropTop = (h * 0.75).toInt()
+                      val cropBottom = (h * 0.98).toInt()
                       val cropH = (cropBottom - cropTop).coerceAtLeast(1)
                       val rowBytes = rowStride
                       val bytes = ByteArray(rowBytes)
@@ -693,7 +693,6 @@ jobs:
                           }
                           fullBmp.setPixels(pixels, 0, w, 0, y, w, 1)
                       }
-                      // Giữ scale 0.85 để chữ đủ nét
                       val scaledW = (w * 0.85).toInt().coerceAtLeast(1)
                       val scaledH = (cropH * 0.85).toInt().coerceAtLeast(1)
                       val bmp = Bitmap.createScaledBitmap(fullBmp, scaledW, scaledH, true)
@@ -702,12 +701,11 @@ jobs:
                       Translator.ocr(bmp, srcLang) { text ->
                           val t = text.trim().replace("\n", " ")
                           val isUiText = ignoreKeys.any { t.contains(it, ignoreCase = true) }
-                          // Yêu cầu ít nhất 2 từ hoặc >= 6 ký tự để tránh nhận nhầm nút
                           val wordCount = t.split(" ").filter { it.isNotBlank() }.size
                           val letterCount = t.count { it.isLetter() }
-                          val isNoise = t.contains("(") || t.contains("Auto") || t.contains("480")
-                          val validText = (t.length >= 6 || wordCount >= 2) && letterCount >= t.length / 2 && !isNoise
-                          
+                          val isNoise = t.contains("(") || t.contains("Auto") || t.contains("480") || t.contains("1080") || t.contains("720")
+                          val validText = (t.length >= 4 || wordCount >= 2) && letterCount >= t.length / 2 && !isNoise
+
                           if (validText && !isUiText) {
                               hasFoundText = true
                               if (t != lastText) {
@@ -716,11 +714,11 @@ jobs:
                                   updateText("🌐 $tr")
                               }
                           } else if (!hasFoundText) {
-                              if (System.currentTimeMillis() - startTime > 5000) {
+                              if (System.currentTimeMillis() - startTime > 10000) {
                                   updateText("")
                               }
                           }
-                          
+
                           try { bmp.recycle() } catch (e: Exception) {}
                           busy = false
                       }
@@ -739,7 +737,6 @@ jobs:
                   tv.setTextColor(Color.WHITE)
                   tv.textSize = 16f
                   box.addView(tv)
-                  val dm = resources.displayMetrics
                   val params = WindowManager.LayoutParams(
                       WindowManager.LayoutParams.WRAP_CONTENT,
                       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -750,9 +747,9 @@ jobs:
                               WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT
                   )
-                  // Đặt theo % chiều cao màn hình (82%) để không nổi lửng giữa mặt khi có viền đen
-                  params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                  params.y = (dm.heightPixels * 0.82).toInt()
+                  // Đặt sát đáy, cách thanh điều hướng 80px
+                  params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                  params.y = 80
                   try {
                       wm.addView(box, params)
                       overlay = box
@@ -764,7 +761,6 @@ jobs:
                       val box = overlay ?: return@post
                       val tv = box.getChildAt(0) as? TextView ?: return@post
                       tv.text = t
-                      // Ẩn hẳn nền đen nếu không có chữ để không che phim
                       box.visibility = if (t.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
                   }
               }
