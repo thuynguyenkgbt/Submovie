@@ -17,7 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
-      - name: Tao du an Live Sub OCR (Fixed v7.5)
+      - name: Tao du an Live Sub OCR (Fixed v7.6)
         run: |
           mkdir -p src/main/java/com/livesub src/main/res/values
           cat > settings.gradle.kts <<'EOF'
@@ -49,8 +49,8 @@ jobs:
                   applicationId = "com.livesub.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 12
-                  versionName = "7.5"
+                  versionCode = 13
+                  versionName = "7.6"
                   ndk {
                       abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                   }
@@ -402,7 +402,8 @@ jobs:
                   "i love you" to "Anh yêu em",
                   "what are you doing" to "Bạn đang làm gì vậy?",
                   "where are you" to "Bạn đang ở đâu?",
-                  "weapons officer, prepare to fire." to "Sĩ quan vũ khí, chuẩn bị khai hỏa."
+                  "weapons officer, prepare to fire." to "Sĩ quan vũ khí, chuẩn bị khai hỏa.",
+                  "they're attacking us, and we represent the united states." to "Chúng đang tấn công chúng ta, và chúng ta đại diện cho Hoa Kỳ."
               )
 
               fun mapLangToApi(lang: String): String = when (lang) {
@@ -451,7 +452,7 @@ jobs:
                   return if (offline) translateOffline(text) else translateOnline(text, srcLang, dstLang)
               }
 
-              // Tiền xử lý tăng tương phản để OCR bắt chữ trắng trên nền tối tốt hơn
+              // Tăng sáng nhẹ (gamma) thay vì nhị phân hóa, giữ nét chữ trắng viền đen
               private fun preprocessForOcr(src: Bitmap): Bitmap {
                   val w = src.width
                   val h = src.height
@@ -463,12 +464,12 @@ jobs:
                       val r = (p shr 16) and 0xFF
                       val g = (p shr 8) and 0xFF
                       val b = p and 0xFF
-                      // Chuyển sang xám
                       var gray = ((r * 0.299) + (g * 0.587) + (b * 0.114)).toInt()
-                      // Tăng tương phản mạnh: chữ trắng -> trắng, nền tối -> đen
-                      gray = ((gray - 100) * 2.2).toInt().coerceIn(0, 255)
-                      val v = if (gray > 180) 255 else 0
-                      pixels[i] = Color.rgb(v, v, v)
+                      // Nâng nhẹ vùng tối, giữ nguyên vùng sáng
+                      gray = if (gray < 80) (gray * 1.4).toInt().coerceAtMost(255)
+                             else if (gray > 170) 255
+                             else gray
+                      pixels[i] = Color.rgb(gray, gray, gray)
                   }
                   out.setPixels(pixels, 0, w, 0, 0, w, h)
                   return out
@@ -551,7 +552,10 @@ jobs:
                   "Chất lượng dịch", "Tiếng Việt)", "Chụp ảnh",
                   "Tiết kiệm dữ liệu", "Không làm phiền", "ứng dụng đang chạy",
                   "Ngôn ngữ", "Phụ đề gốc", "Dịch sang", "Bước 1", "Bước 2", "Bước 3",
-                  "Đang chờ", "Không có quyền"
+                  "Đang chờ", "Không có quyền",
+                  "DÙNG DỊCH PHỤ ĐỀ", "Subtitles", "Select track", "font size",
+                  "Live subtitle preview", "Custom Subtitle", "Add Custom",
+                  "FONT SIZE", "Português", "Русский", "اردو"
               )
 
               override fun onBind(intent: Intent?): IBinder? = null
@@ -663,8 +667,8 @@ jobs:
                       val rowStride = plane.rowStride
                       val pixelStride = plane.pixelStride
 
-                      // Vùng cắt rộng hơn để bắt được phụ đề ở nhiều tỉ lệ màn hình
-                      val cropTop = (h * 0.80).toInt()
+                      // Vùng cắt bao trọn phụ đề, tránh giữa mặt
+                      val cropTop = (h * 0.84).toInt()
                       val cropBottom = (h * 0.96).toInt()
                       val cropH = (cropBottom - cropTop).coerceAtLeast(1)
                       val rowBytes = rowStride
@@ -687,16 +691,20 @@ jobs:
                           }
                           fullBmp.setPixels(pixels, 0, w, 0, y, w, 1)
                       }
-                      val scaledW = (w * 0.75).toInt().coerceAtLeast(1)
-                      val scaledH = (cropH * 0.75).toInt().coerceAtLeast(1)
+                      // Giữ scale 0.85 để chữ đủ nét
+                      val scaledW = (w * 0.85).toInt().coerceAtLeast(1)
+                      val scaledH = (cropH * 0.85).toInt().coerceAtLeast(1)
                       val bmp = Bitmap.createScaledBitmap(fullBmp, scaledW, scaledH, true)
                       fullBmp.recycle()
 
                       Translator.ocr(bmp, srcLang) { text ->
                           val t = text.trim().replace("\n", " ")
                           val isUiText = ignoreKeys.any { t.contains(it, ignoreCase = true) }
+                          // Yêu cầu ít nhất 2 từ hoặc >= 6 ký tự để tránh nhận nhầm nút
+                          val wordCount = t.split(" ").filter { it.isNotBlank() }.size
+                          val validText = t.length >= 6 || wordCount >= 2
                           
-                          if (t.length >= 2 && !isUiText) {
+                          if (validText && !isUiText) {
                               hasFoundText = true
                               if (t != lastText) {
                                   lastText = t
@@ -704,7 +712,6 @@ jobs:
                                   updateText("🌐 $tr")
                               }
                           } else if (!hasFoundText) {
-                              // Chỉ hiện chữ chờ trong 5 giây đầu; sau đó ẩn overlay để không che phim
                               if (System.currentTimeMillis() - startTime > 5000) {
                                   updateText("")
                               }
