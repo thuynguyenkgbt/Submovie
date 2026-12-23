@@ -49,10 +49,10 @@ jobs:
                   applicationId = "com.livesub.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 4
-                  versionName = "4.0"
+                  versionCode = 5
+                  versionName = "5.0"
                   ndk {
-                      abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+                      abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                   }
               }
               compileOptions {
@@ -73,9 +73,9 @@ jobs:
           dependencies {
               implementation("androidx.core:core-ktx:1.13.1")
               implementation("androidx.appcompat:appcompat:1.6.1")
-              // Dùng bản standalone, không phụ thuộc Google Play Services
-              implementation("com.google.mlkit:text-recognition:16.0.0")
-              implementation("com.google.mlkit:text-recognition-chinese:16.0.0")
+              // Dùng bản BUNDLED (đóng gói sẵn model + native lib vào APK, KHÔNG phụ thuộc Google Play Services)
+              implementation("com.google.mlkit:text-recognition:16.0.1")
+              implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
           }
           EOF
           cat > gradle.properties <<'EOF'
