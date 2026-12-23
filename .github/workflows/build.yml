@@ -17,7 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
-      - name: Tao du an Live Sub OCR (Fixed v7.3)
+      - name: Tao du an Live Sub OCR (Fixed v7.5)
         run: |
           mkdir -p src/main/java/com/livesub src/main/res/values
           cat > settings.gradle.kts <<'EOF'
@@ -49,8 +49,8 @@ jobs:
                   applicationId = "com.livesub.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 10
-                  versionName = "7.3"
+                  versionCode = 12
+                  versionName = "7.5"
                   ndk {
                       abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                   }
@@ -368,6 +368,7 @@ jobs:
           package com.livesub
 
           import android.graphics.Bitmap
+          import android.graphics.Color
           import com.google.mlkit.vision.common.InputImage
           import com.google.mlkit.vision.text.TextRecognition
           import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -400,7 +401,8 @@ jobs:
                   "we're not lovers" to "Chúng ta không phải người yêu",
                   "i love you" to "Anh yêu em",
                   "what are you doing" to "Bạn đang làm gì vậy?",
-                  "where are you" to "Bạn đang ở đâu?"
+                  "where are you" to "Bạn đang ở đâu?",
+                  "weapons officer, prepare to fire." to "Sĩ quan vũ khí, chuẩn bị khai hỏa."
               )
 
               fun mapLangToApi(lang: String): String = when (lang) {
@@ -449,15 +451,45 @@ jobs:
                   return if (offline) translateOffline(text) else translateOnline(text, srcLang, dstLang)
               }
 
+              // Tiền xử lý tăng tương phản để OCR bắt chữ trắng trên nền tối tốt hơn
+              private fun preprocessForOcr(src: Bitmap): Bitmap {
+                  val w = src.width
+                  val h = src.height
+                  val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val pixels = IntArray(w * h)
+                  src.getPixels(pixels, 0, w, 0, 0, w, h)
+                  for (i in pixels.indices) {
+                      val p = pixels[i]
+                      val r = (p shr 16) and 0xFF
+                      val g = (p shr 8) and 0xFF
+                      val b = p and 0xFF
+                      // Chuyển sang xám
+                      var gray = ((r * 0.299) + (g * 0.587) + (b * 0.114)).toInt()
+                      // Tăng tương phản mạnh: chữ trắng -> trắng, nền tối -> đen
+                      gray = ((gray - 100) * 2.2).toInt().coerceIn(0, 255)
+                      val v = if (gray > 180) 255 else 0
+                      pixels[i] = Color.rgb(v, v, v)
+                  }
+                  out.setPixels(pixels, 0, w, 0, 0, w, h)
+                  return out
+              }
+
               fun ocr(bitmap: Bitmap, srcLang: String, cb: (String) -> Unit) {
-                  val img = InputImage.fromBitmap(bitmap, 0)
+                  val processed = try { preprocessForOcr(bitmap) } catch (e: Exception) { bitmap }
+                  val img = InputImage.fromBitmap(processed, 0)
                   val recognizer = if (srcLang == "Tiếng Trung")
                       TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
                   else
                       TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                   recognizer.process(img)
-                      .addOnSuccessListener { res -> cb(res.text) }
-                      .addOnFailureListener { cb("") }
+                      .addOnSuccessListener { res ->
+                          cb(res.text)
+                          if (processed != bitmap) processed.recycle()
+                      }
+                      .addOnFailureListener {
+                          cb("")
+                          if (processed != bitmap) processed.recycle()
+                      }
               }
           }
           EOF
@@ -510,6 +542,7 @@ jobs:
               private var busy = false
               private var lastProcessTime = 0L
               private var startTime = 0L
+              private var hasFoundText = false
 
               // Bộ lọc bỏ chữ giao diện app / hệ thống
               private val ignoreKeys = listOf(
@@ -517,7 +550,8 @@ jobs:
                   "CHẾ ĐỘ", "ONLINE API", "OFFLINE", "MYMEMORY",
                   "Chất lượng dịch", "Tiếng Việt)", "Chụp ảnh",
                   "Tiết kiệm dữ liệu", "Không làm phiền", "ứng dụng đang chạy",
-                  "Ngôn ngữ", "Phụ đề gốc", "Dịch sang", "Bước 1", "Bước 2", "Bước 3"
+                  "Ngôn ngữ", "Phụ đề gốc", "Dịch sang", "Bước 1", "Bước 2", "Bước 3",
+                  "Đang chờ", "Không có quyền"
               )
 
               override fun onBind(intent: Intent?): IBinder? = null
@@ -629,9 +663,9 @@ jobs:
                       val rowStride = plane.rowStride
                       val pixelStride = plane.pixelStride
 
-                      // Thu hẹp vùng cắt sát đáy hơn, tránh giao diện và thanh trạng thái
-                      val cropTop = (h * 0.78).toInt()
-                      val cropBottom = (h * 0.93).toInt()
+                      // Vùng cắt rộng hơn để bắt được phụ đề ở nhiều tỉ lệ màn hình
+                      val cropTop = (h * 0.80).toInt()
+                      val cropBottom = (h * 0.96).toInt()
                       val cropH = (cropBottom - cropTop).coerceAtLeast(1)
                       val rowBytes = rowStride
                       val bytes = ByteArray(rowBytes)
@@ -653,21 +687,29 @@ jobs:
                           }
                           fullBmp.setPixels(pixels, 0, w, 0, y, w, 1)
                       }
-                      val scaledW = (w * 0.5).toInt().coerceAtLeast(1)
-                      val scaledH = (cropH * 0.5).toInt().coerceAtLeast(1)
+                      val scaledW = (w * 0.75).toInt().coerceAtLeast(1)
+                      val scaledH = (cropH * 0.75).toInt().coerceAtLeast(1)
                       val bmp = Bitmap.createScaledBitmap(fullBmp, scaledW, scaledH, true)
                       fullBmp.recycle()
 
                       Translator.ocr(bmp, srcLang) { text ->
                           val t = text.trim().replace("\n", " ")
                           val isUiText = ignoreKeys.any { t.contains(it, ignoreCase = true) }
-                          if (t.length >= 2 && t != lastText && !isUiText) {
-                              lastText = t
-                              val tr = Translator.translate(t, srcLang, dstLang, offline)
-                              updateText("🌐 [$dstLang] $tr")
-                          } else if (t.length < 2) {
-                              updateText("Đang chờ phụ đề...")
+                          
+                          if (t.length >= 2 && !isUiText) {
+                              hasFoundText = true
+                              if (t != lastText) {
+                                  lastText = t
+                                  val tr = Translator.translate(t, srcLang, dstLang, offline)
+                                  updateText("🌐 $tr")
+                              }
+                          } else if (!hasFoundText) {
+                              // Chỉ hiện chữ chờ trong 5 giây đầu; sau đó ẩn overlay để không che phim
+                              if (System.currentTimeMillis() - startTime > 5000) {
+                                  updateText("")
+                              }
                           }
+                          
                           try { bmp.recycle() } catch (e: Exception) {}
                           busy = false
                       }
@@ -686,6 +728,7 @@ jobs:
                   tv.setTextColor(Color.WHITE)
                   tv.textSize = 16f
                   box.addView(tv)
+                  val dm = resources.displayMetrics
                   val params = WindowManager.LayoutParams(
                       WindowManager.LayoutParams.WRAP_CONTENT,
                       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -696,8 +739,9 @@ jobs:
                               WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                       PixelFormat.TRANSLUCENT
                   )
-                  params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                  params.y = 260 // Dời lên trên để không che phụ đề gốc
+                  // Đặt theo % chiều cao màn hình (82%) để không nổi lửng giữa mặt khi có viền đen
+                  params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  params.y = (dm.heightPixels * 0.82).toInt()
                   try {
                       wm.addView(box, params)
                       overlay = box
@@ -709,6 +753,8 @@ jobs:
                       val box = overlay ?: return@post
                       val tv = box.getChildAt(0) as? TextView ?: return@post
                       tv.text = t
+                      // Ẩn hẳn nền đen nếu không có chữ để không che phim
+                      box.visibility = if (t.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
                   }
               }
 
