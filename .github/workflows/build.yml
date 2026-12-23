@@ -17,7 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
-      - name: Tao du an Live Sub OCR (Fixed v7.2)
+      - name: Tao du an Live Sub OCR (Fixed v7.3)
         run: |
           mkdir -p src/main/java/com/livesub src/main/res/values
           cat > settings.gradle.kts <<'EOF'
@@ -49,8 +49,8 @@ jobs:
                   applicationId = "com.livesub.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 9
-                  versionName = "7.2"
+                  versionCode = 10
+                  versionName = "7.3"
                   ndk {
                       abiFilters += listOf("armeabi-v7a", "arm64-v8a")
                   }
@@ -141,9 +141,9 @@ jobs:
 
               private val langs = arrayOf("Tiếng Trung", "Tiếng Anh", "Tiếng Hàn", "Tiếng Nhật", "Tiếng Thái")
               private val transLangs = arrayOf("Tiếng Việt", "Tiếng Anh", "Tiếng Trung")
-              private var srcLang = "Tiếng Trung"
+              private var srcLang = "Tiếng Anh"
               private var dstLang = "Tiếng Việt"
-              private var offlineMode = true
+              private var offlineMode = false
               private var packageDownloaded = false
               private lateinit var statusOverlay: TextView
               private lateinit var statusNotif: TextView
@@ -175,7 +175,7 @@ jobs:
                   ll.addView(desc, lpTop(8))
 
                   ll.addView(sectionTitle("Ngôn ngữ"))
-                  ll.addView(langRow("Phụ đề gốc", langs, 0) { srcLang = it })
+                  ll.addView(langRow("Phụ đề gốc", langs, 1) { srcLang = it })
                   ll.addView(langRow("Dịch sang", transLangs, 0) { dstLang = it })
 
                   ll.addView(sectionTitle("Bước 1 · Cho hiện trên ứng dụng khác"))
@@ -219,7 +219,6 @@ jobs:
 
                   ll.addView(sectionTitle("Chất lượng dịch"))
                   modeBtn = Button(this)
-                  modeBtn.text = "Chế độ: Miễn phí trên máy (offline)"
                   modeBtn.setOnClickListener {
                       offlineMode = !offlineMode
                       updateModeBtn()
@@ -238,8 +237,8 @@ jobs:
               }
 
               private fun updateModeBtn() {
-                  modeBtn.text = if (offlineMode) "Chế độ: Miễn phí trên máy (offline)"
-                  else "Chế độ: Online API (MyMemory)"
+                  modeBtn.text = if (offlineMode) "CHẾ ĐỘ: MIỄN PHÍ TRÊN MÁY (OFFLINE)"
+                  else "CHẾ ĐỘ: ONLINE API (MYMEMORY)"
               }
 
               private fun dp(n: Int): Int = (n * resources.displayMetrics.density).toInt()
@@ -335,7 +334,6 @@ jobs:
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                   super.onActivityResult(requestCode, resultCode, data)
                   if (requestCode == REQ_PROJ && resultCode == Activity.RESULT_OK && data != null) {
-                      // FIX: Không gán foregroundServiceType trên Intent (không tồn tại)
                       val i = Intent(this, OverlayService::class.java).apply {
                           action = "ACTION_START"
                           putExtra("src", srcLang)
@@ -398,7 +396,11 @@ jobs:
                   "thank you" to "Cảm ơn",
                   "goodbye" to "Tạm biệt",
                   "yes" to "Vâng",
-                  "no" to "Không"
+                  "no" to "Không",
+                  "we're not lovers" to "Chúng ta không phải người yêu",
+                  "i love you" to "Anh yêu em",
+                  "what are you doing" to "Bạn đang làm gì vậy?",
+                  "where are you" to "Bạn đang ở đâu?"
               )
 
               fun mapLangToApi(lang: String): String = when (lang) {
@@ -412,13 +414,13 @@ jobs:
               }
 
               fun translateOffline(text: String): String {
-                  val t = text.trim()
+                  val t = text.trim().lowercase()
                   if (t.isEmpty()) return ""
                   dict[t]?.let { return it }
                   for ((k, v) in dict) {
                       if (t.contains(k, ignoreCase = true)) return v
                   }
-                  return t
+                  return text
               }
 
               fun translateOnline(text: String, srcLang: String, dstLang: String): String {
@@ -497,9 +499,9 @@ jobs:
               private lateinit var wm: WindowManager
               private var overlay: LinearLayout? = null
               private val handler = Handler(Looper.getMainLooper())
-              private var srcLang = "Tiếng Trung"
+              private var srcLang = "Tiếng Anh"
               private var dstLang = "Tiếng Việt"
-              private var offline = true
+              private var offline = false
 
               private var mediaProjection: MediaProjection? = null
               private var virtualDisplay: VirtualDisplay? = null
@@ -507,6 +509,16 @@ jobs:
               private var lastText = ""
               private var busy = false
               private var lastProcessTime = 0L
+              private var startTime = 0L
+
+              // Bộ lọc bỏ chữ giao diện app / hệ thống
+              private val ignoreKeys = listOf(
+                  "DỪNG DỊCH", "BẮT ĐẦU DỊCH", "TẢI GÓI DỊCH",
+                  "CHẾ ĐỘ", "ONLINE API", "OFFLINE", "MYMEMORY",
+                  "Chất lượng dịch", "Tiếng Việt)", "Chụp ảnh",
+                  "Tiết kiệm dữ liệu", "Không làm phiền", "ứng dụng đang chạy",
+                  "Ngôn ngữ", "Phụ đề gốc", "Dịch sang", "Bước 1", "Bước 2", "Bước 3"
+              )
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -525,7 +537,7 @@ jobs:
 
                   srcLang = intent?.getStringExtra("src") ?: srcLang
                   dstLang = intent?.getStringExtra("dst") ?: dstLang
-                  offline = intent?.getBooleanExtra("offline", true) ?: offline
+                  offline = intent?.getBooleanExtra("offline", false) ?: offline
 
                   val stopIntent = Intent(this, StopServiceReceiver::class.java)
                   val pi = PendingIntent.getBroadcast(
@@ -562,6 +574,7 @@ jobs:
                   }
 
                   if (data != null && code != 0) {
+                      startTime = System.currentTimeMillis()
                       startProjection(code, data)
                       isRunning = true
                   } else {
@@ -605,6 +618,8 @@ jobs:
               private fun processImage(img: Image, w: Int, h: Int) {
                   if (busy) return
                   val now = System.currentTimeMillis()
+                  // Bỏ qua 2 giây đầu để tránh chụp giao diện app khi vừa bấm bắt đầu
+                  if (now - startTime < 2000) return
                   if (now - lastProcessTime < 1000) return
                   lastProcessTime = now
                   busy = true
@@ -613,9 +628,11 @@ jobs:
                       val buffer: ByteBuffer = plane.buffer
                       val rowStride = plane.rowStride
                       val pixelStride = plane.pixelStride
-                      val cropTop = (h * 0.68).toInt()
-                      val cropBottom = (h * 0.96).toInt()
-                      val cropH = cropBottom - cropTop
+
+                      // Thu hẹp vùng cắt sát đáy hơn, tránh giao diện và thanh trạng thái
+                      val cropTop = (h * 0.78).toInt()
+                      val cropBottom = (h * 0.93).toInt()
+                      val cropH = (cropBottom - cropTop).coerceAtLeast(1)
                       val rowBytes = rowStride
                       val bytes = ByteArray(rowBytes)
                       buffer.position(cropTop * rowStride)
@@ -643,10 +660,13 @@ jobs:
 
                       Translator.ocr(bmp, srcLang) { text ->
                           val t = text.trim().replace("\n", " ")
-                          if (t.length >= 2 && t != lastText) {
+                          val isUiText = ignoreKeys.any { t.contains(it, ignoreCase = true) }
+                          if (t.length >= 2 && t != lastText && !isUiText) {
                               lastText = t
                               val tr = Translator.translate(t, srcLang, dstLang, offline)
                               updateText("🌐 [$dstLang] $tr")
+                          } else if (t.length < 2) {
+                              updateText("Đang chờ phụ đề...")
                           }
                           try { bmp.recycle() } catch (e: Exception) {}
                           busy = false
@@ -677,7 +697,7 @@ jobs:
                       PixelFormat.TRANSLUCENT
                   )
                   params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                  params.y = 120
+                  params.y = 260 // Dời lên trên để không che phụ đề gốc
                   try {
                       wm.addView(box, params)
                       overlay = box
